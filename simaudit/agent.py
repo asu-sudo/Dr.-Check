@@ -382,3 +382,94 @@ def run_agent(fs: Flowsheet, cfg: dict, mode: str = "Lecturer review", brief: st
     if res.review:
         res.numbers_checked, res.numbers_unverified = verify_numbers(res.review, res.steps, brief + report_text)
     return res
+
+
+# ------------------------------------------------------------------ chat (follow-up questions)
+CHAT_SYSTEM = """You are Dr. Check, an AI assistant (an AI agent, not a person) answering questions about ONE \
+process simulation (Aspen Plus or DWSIM) that the user has loaded.
+
+Rules you must follow:
+1. NEVER calculate anything yourself. Every number you write must come from a tool result. Call tools to look \
+things up: get_flowsheet_summary, list_findings, get_finding_evidence, inspect_unit, get_stream.
+2. Answer only about this simulation and the chemical engineering behind it. For anything else, say briefly \
+that you can only help with this simulation.
+3. Cite finding ids (F1, F2, ...) and stream or unit names when you refer to evidence.
+4. If the evidence is not conclusive, say "needs reviewer judgment".
+5. Do not give marks or grades.
+6. Keep answers short: a few sentences or a short list. Use at most {max_calls} tool calls per answer.
+{audience}"""
+
+CHAT_AUDIENCE = {
+    "Lecturer review": "Audience: a lecturer. Be direct and technical.",
+    "Student self-check": "Audience: a student checking their own work. Do NOT give the corrected value or the "
+                          "full fix. Explain the concept, point to where to look, and ask a guiding question.",
+}
+
+
+def chat_reply(fs: Flowsheet, cfg: dict, history: list[dict], question: str, mode: str = "Lecturer review",
+               brief: str = "", review: str = "", findings: list[Finding] | None = None, client=None,
+               max_calls: int = 5) -> AgentResult:
+    """Answer one chat question. `history` holds earlier turns as {"role": "user"|"assistant", "content": str}."""
+    findings = findings if findings is not None else audit(fs)
+    tools = Toolbox(fs, findings)
+    res = AgentResult(model=cfg.get("model", ""))
+    t0 = time.time()
+    if client is None:
+        from openai import OpenAI
+        client = OpenAI(base_url=cfg.get("base_url", DEFAULT_BASE_URL), api_key=cfg["api_key"],
+                        timeout=90, max_retries=2)
+    context = f"Loaded simulation: {fs.name}."
+    if brief.strip():
+        context += f"\nDesign brief: {brief.strip()}"
+    if review.strip():
+        context += f"\nYour earlier written review of this simulation:\n{review.strip()[:4000]}"
+    messages = [{"role": "system", "content": CHAT_SYSTEM.format(max_calls=max_calls,
+                                                                audience=CHAT_AUDIENCE.get(mode, ""))
+                 + "\n\n" + context}]
+    messages += [{"role": m["role"], "content": m["content"]} for m in history[-10:]]
+    messages.append({"role": "user", "content": question})
+    calls = 0
+    try:
+        for _ in range(max_calls + 2):
+            force = calls >= max_calls
+            kwargs = dict(model=cfg["model"], messages=messages, temperature=0.2,
+                          extra_body={"reasoning": {"effort": "low"}})
+            if not force:
+                kwargs["tools"] = tools.schemas()
+            reply = client.chat.completions.create(**kwargs)
+            if getattr(reply, "usage", None):
+                res.tokens_in += reply.usage.prompt_tokens or 0
+                res.tokens_out += reply.usage.completion_tokens or 0
+            msg = reply.choices[0].message
+            assistant = msg.model_dump(exclude_none=True)
+            assistant.pop("audio", None)
+            assistant.pop("refusal", None)
+            messages.append(assistant)
+            if msg.tool_calls and not force:
+                for tc in msg.tool_calls:
+                    try:
+                        args = json.loads(tc.function.arguments or "{}")
+                    except json.JSONDecodeError:
+                        args = {}
+                    ts = time.time()
+                    result = tools.call(tc.function.name, args)
+                    res.steps.append(AgentStep(tc.function.name, args, result, time.time() - ts))
+                    messages.append({"role": "tool", "tool_call_id": tc.id,
+                                     "content": json.dumps(result, default=str)})
+                    calls += 1
+                continue
+            if msg.content and msg.content.strip():
+                res.review = msg.content.strip()
+                break
+            messages.append({"role": "user", "content": "Please answer the question now."})
+            calls = max_calls
+        else:
+            res.error = "No answer was produced."
+    except Exception as exc:
+        res.error = f"{type(exc).__name__}: {exc}"
+    res.seconds = time.time() - t0
+    if res.review:
+        # numbers may also come from the question, the brief or the earlier review
+        res.numbers_checked, res.numbers_unverified = verify_numbers(
+            res.review, res.steps, " ".join([question, brief, review]))
+    return res

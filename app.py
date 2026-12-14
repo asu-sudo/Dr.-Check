@@ -16,10 +16,11 @@ import streamlit as st
 from simaudit.aspen import KIND_CHOICES, PROPERTY_METHODS, block_table, load_aspen, parse_inp
 from simaudit.audit import CATEGORIES, audit, category_of
 from simaudit.explain import EXPLAIN, GENERAL_REFLECTION
-from simaudit.agent import load_config, run_agent
+from simaudit.agent import chat_reply, load_config, run_agent
 from simaudit.parser import Flowsheet, load_dwsim
 
 MAX_AGENT_RUNS = 10  # per browser session, protects the API budget
+MAX_CHAT_QUESTIONS = 20
 
 SAMPLES = Path(__file__).parent / "samples"
 SEV_ICON = {"critical": "🔴", "warning": "🟠", "info": "🔵", "ok": "🟢"}
@@ -31,6 +32,32 @@ ICON = ASSETS / "icon.png"
 MASCOT = ASSETS / "mascot"
 st.set_page_config(page_title="Dr. Check: simulation audit", page_icon=str(ICON) if ICON.exists() else "👁",
                    layout="wide")
+
+st.markdown("""
+<style>
+.dc-bubble { background:#D9EAF5; border-radius:40px; padding:22px 34px; display:inline-block; position:relative;
+  font-weight:800; font-size:1.55rem; letter-spacing:0.02em; color:#14202B; text-transform:uppercase; }
+.dc-bubble:before { content:""; position:absolute; left:-18px; bottom:18px; border-width:12px 22px 12px 0;
+  border-style:solid; border-color:transparent #D9EAF5 transparent transparent; }
+.dc-bubble small { display:block; text-transform:none; font-weight:500; font-size:1.0rem; letter-spacing:0;
+  color:#33465A; margin-top:6px; }
+.dc-bubble.crit { background:#FBE3E1; } .dc-bubble.crit:before { border-right-color:#FBE3E1; }
+.dc-bubble.warn { background:#FFF0D6; } .dc-bubble.warn:before { border-right-color:#FFF0D6; }
+.dc-bubble.ok { background:#DFF3E6; } .dc-bubble.ok:before { border-right-color:#DFF3E6; }
+.dc-step { font-size:2rem; font-weight:800; color:#1C7FA0; line-height:1; }
+</style>
+""", unsafe_allow_html=True)
+
+
+def mascot(name: str):
+    path = MASCOT / f"{name}.png"
+    return str(path) if path.exists() else None
+
+
+def bubble(text: str, sub: str = "", kind: str = "") -> None:
+    sub_html = f"<small>{sub}</small>" if sub else ""
+    st.markdown(f'<div class="dc-bubble {kind}">{text}{sub_html}</div>', unsafe_allow_html=True)
+
 
 
 # ---------------------------------------------------------------- loading
@@ -95,12 +122,55 @@ with st.sidebar:
                          placeholder="e.g. Separate THF, ethyl acetate and water; products >= 99 mol%; 1 atm",
                          help="Recorded in the report. The AI agent (step 3) will check results against it.")
 
+DEMOS = {
+    "mea": ("DWSIM", SAMPLES / "MEA CO2 capture (Poorab Dhapa, FOSSEE).dwxmz", None),
+    "aspen": ("Aspen Plus", ASPEN_SAMPLES / "Ethanol-water flash (synthetic, injected errors).xlsx",
+              ASPEN_SAMPLES / "Ethanol-water flash (synthetic, injected errors).inp"),
+    "clean": ("DWSIM", SAMPLES / "THF-EtOAc-water extractive distillation (Himisha Tapadiya, FOSSEE).dwxmz", None),
+}
+demo = st.session_state.get("demo")
+if not file_bytes and demo in DEMOS and DEMOS[demo][1].exists():
+    simulator, demo_path, demo_inp = DEMOS[demo]
+    file_bytes, file_name = demo_path.read_bytes(), demo_path.name
+    inp_text = demo_inp.read_text() if demo_inp and demo_inp.exists() else None
+    if simulator == "Aspen Plus":
+        pm_choice = parse_inp(inp_text)["property_method"] if inp_text else "Unknown"
+    with st.sidebar:
+        st.info(f"Demo case: **{Path(file_name).stem}**")
+        if st.button("Close demo"):
+            st.session_state.pop("demo", None)
+            st.rerun()
+
 if not file_bytes:
-    st.header("Upload a simulation to start")
-    st.write("Choose **Upload** or **Sample case** in the sidebar. Dr. Check reviews the flowsheet in the "
-             "four steps lecturers use:")
-    for c in CATEGORIES:
-        st.markdown(f"- {c}")
+    m, b = st.columns([1, 4], vertical_alignment="center")
+    if mascot("front"):
+        m.image(mascot("front"), width=170)
+    with b:
+        bubble("What should I check for you?",
+               "Upload an exported Aspen Plus or DWSIM simulation in the sidebar, or try a demo case below.")
+    st.write("")
+    c1, c2, c3 = st.columns(3)
+    for col, (n, title, text) in zip((c1, c2, c3), [
+        ("1", "Upload", "An Aspen Plus Stream Summary (Excel) with its .inp file, or a DWSIM .dwxmz file."),
+        ("2", "Dr. Check checks", "Mass, component and energy balances, physical bounds, property method and "
+                                  "operating conditions, in the four steps lecturers use."),
+        ("3", "Traceable report", "Every finding shows its formula and numbers. The AI agent explains them for "
+                                  "a lecturer or a student."),
+    ]):
+        with col.container(border=True):
+            st.markdown(f'<div class="dc-step">{n}</div>', unsafe_allow_html=True)
+            st.markdown(f"**{title}**")
+            st.caption(text)
+    st.subheader("Try a demo case")
+    d1, d2, d3 = st.columns(3)
+    if d1.button("🔴 Published flowsheet, hidden errors", use_container_width=True):
+        st.session_state["demo"] = "mea"; st.rerun()
+    if d2.button("🟠 Aspen Plus, planted errors", use_container_width=True):
+        st.session_state["demo"] = "aspen"; st.rerun()
+    if d3.button("🟢 Clean distillation case", use_container_width=True):
+        st.session_state["demo"] = "clean"; st.rerun()
+    st.caption("Demo flowsheets: FOSSEE DWSIM Flowsheeting Project (credited authors) and synthetic Aspen Plus "
+               "files made by the team. Please upload only non-confidential files without names or student IDs.")
     st.stop()
 
 display_name = Path(file_name).stem
@@ -133,24 +203,27 @@ st.header(fs.name)
 st.caption(f"{fs.simulator} · enthalpy basis: {fs.enthalpy_basis}"
            + ("" if fs.duties_known else " · no duties in this export: adiabatic units are balanced, "
                                           "other units show their implied duty"))
-def mascot(name: str):
-    path = MASCOT / f"{name}.png"
-    return str(path) if path.exists() else None
-
-
 mood = "angry" if counts["critical"] else "side" if counts["warning"] else "happy"
-m_col, v_col = st.columns([1, 9], vertical_alignment="center")
+top, _seen = [], set()
+for _f in findings:  # most serious first, one card per unit/stream
+    if _f.severity in ("critical", "warning") and _f.target not in _seen:
+        top.append(_f); _seen.add(_f.target)
+
+
+def _where(f) -> str:
+    return "the plant-wide mass balance" if f.target == "PLANT" else f.target
+m_col, v_col = st.columns([1, 7], vertical_alignment="center")
 if mascot(mood):
-    m_col.image(mascot(mood), width=96)
+    m_col.image(mascot(mood), width=120)
 with v_col:
-    verdict_box = st.container()
-with verdict_box:
-  if counts["critical"]:
-    st.error(f"**{counts['critical']} critical issue(s)** - results should not be trusted until resolved.")
-  elif counts["warning"]:
-    st.warning(f"**{counts['warning']} warning(s)** - results need justification or review.")
-  else:
-    st.success("No critical issues or warnings found by the automated checks.")
+    if counts["critical"]:
+        bubble(f"I found {counts['critical']} critical issue{'s' if counts['critical'] != 1 else ''}!",
+               f"Don't trust these results yet. Start with {_where(top[0])}." if top else "", "crit")
+    elif counts["warning"]:
+        bubble(f"{counts['warning']} thing{'s' if counts['warning'] != 1 else ''} need{'' if counts['warning'] != 1 else 's'} a closer look",
+               "No physics errors, but some choices need a justification.", "warn")
+    else:
+        bubble("Looks fine to me!", "No critical issues or warnings from the automated checks.", "ok")
 
 plant = next((f for f in findings if f.check == "plant_balance"), None)
 c1, c2, c3, c4, c5 = st.columns(5)
@@ -160,8 +233,18 @@ c3.metric("Plant mass balance error", f"{plant.evidence['rel_error']*100:.2f}%" 
 c4.metric("Property package", ", ".join(fs.property_packages))
 c5.metric("Units / streams", f"{len(fs.units)} / {len(fs.streams)}")
 
-tab_find, tab_agent, tab_flow, tab_streams, tab_report = st.tabs(
-    ["Findings", "👁 Dr. Check's review", "Flowsheet", "Streams", "Report"])
+if top:
+    st.markdown("**Start here**")
+    cols = st.columns(min(3, len(top)))
+    for col, f in zip(cols, top[:3]):
+        with col.container(border=True):
+            st.markdown(f"{SEV_ICON[f.severity]} **{'Plant-wide balance' if f.target == 'PLANT' else f.target}** · {category_of(f)}")
+            msg = f.message if len(f.message) <= 160 else f.message[:157] + "..."
+            st.caption(msg)
+    st.write("")
+
+tab_find, tab_agent, tab_chat, tab_flow, tab_streams, tab_report = st.tabs(
+    ["Findings", "👁 Dr. Check's review", "💬 Ask Dr. Check", "Flowsheet", "Streams", "Report"])
 
 
 # ---------------------------------------------------------------- findings
@@ -290,6 +373,56 @@ with tab_agent:
                     arg = ", ".join(f"{k}={v}" for k, v in stp.args.items())
                     st.markdown(f"**{i}. `{stp.tool}({arg})`**")
                     st.json(stp.result, expanded=False)
+
+
+# ---------------------------------------------------------------- chat
+with tab_chat:
+    cfg_chat = load_config(_secrets())
+    if cfg_chat is None:
+        st.warning("Chat needs the AI to be configured (see the Dr. Check's review tab).")
+    else:
+        chat_key = "chat-" + _agent_key()
+        history = st.session_state.setdefault(chat_key, [])
+        asked = st.session_state.setdefault("chat_count", 0)
+        st.caption("Ask follow-up questions about this simulation, for example: *Why is MIX-2 flagged?*, "
+                   "*Is NRTL suitable here?*, *Which stream should I check first?* "
+                   "Dr. Check looks numbers up with the same tools and never calculates them itself.")
+        if st.button("Clear chat", disabled=not history):
+            st.session_state[chat_key] = []
+            st.rerun()
+        box = st.container(height=520)
+        with box:
+            if not history:
+                with st.chat_message("assistant", avatar=mascot("front")):
+                    st.markdown("Hi, I'm Dr. Check. Ask me anything about this simulation's results.")
+            for m in history:
+                with st.chat_message(m["role"], avatar=mascot("front") if m["role"] == "assistant" else None):
+                    st.markdown(m["content"])
+                    if m.get("note"):
+                        st.caption(m["note"])
+        left_q = MAX_CHAT_QUESTIONS - asked
+        q = st.chat_input("Ask Dr. Check about this simulation" if left_q > 0 else "Question limit reached",
+                          disabled=left_q <= 0)
+        if q:
+            st.session_state["chat_count"] = asked + 1
+            saved_review = st.session_state.get("agent_result")
+            review_text = saved_review[1].review if saved_review and saved_review[0].startswith(_agent_key()) else ""
+            with box:
+                with st.chat_message("user"):
+                    st.markdown(q)
+                with st.chat_message("assistant", avatar=mascot("front")):
+                    with st.spinner("Dr. Check is looking..."):
+                        r = chat_reply(fs, cfg_chat, history, q, mode=mode, brief=brief, review=review_text,
+                                       findings=findings)
+                    answer = r.review or f"Sorry, I couldn't answer: {r.error}"
+                    st.markdown(answer)
+                    note = (f"Looked up: {', '.join(s.tool for s in r.steps)}" if r.steps else "")
+                    if r.numbers_unverified:
+                        note += (" · " if note else "") + ("Not traced to tool results: "
+                                                            + ", ".join(r.numbers_unverified))
+                    if note:
+                        st.caption(note)
+            history += [{"role": "user", "content": q}, {"role": "assistant", "content": answer, "note": note}]
 
 # ---------------------------------------------------------------- flowsheet
 def worst_by_target(findings):
