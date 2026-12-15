@@ -1,0 +1,46 @@
+{
+ "Flow of one stream marked up 1-20%": [
+  40,
+  40
+ ],
+ "Flow of one stream marked up 0.2-1% (subtle)": [
+  38,
+  40
+ ],
+ "Mole fraction edited (+0.02 to +0.30)": [
+  40,
+  40
+ ],
+ "Product purity raised, flows adjusted to balance": [
+  40,
+  40
+ ],
+ "Enthalpy of a mixer/splitter stream edited 2-20%": [
+  37,
+  40
+ ],
+ "Pump outlet pressure set below inlet": [
+  40,
+  40
+ ],
+ "Heater outlet temperature edited below inlet": [
+  40,
+  40
+ ],
+ "Unsuitable property method (IDEAL, PR, RK-Soave, SRK)": [
+  4,
+  4
+ ],
+ "Clean copies, values rounded to 5 significant figures (false alarms)": [
+  0,
+  40
+ ],
+ "DWSIM THF / EtOAc / water: one stream total mass flow marked up 1-20%": [
+  29,
+  30
+ ],
+ "DWSIM H2 from biogas: one stream total mass flow marked up 1-20%": [
+  30,
+  30
+ ]
+}

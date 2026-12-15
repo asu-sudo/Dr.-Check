@@ -5,8 +5,12 @@ Run:  streamlit run app.py
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import os
+import subprocess
 import tempfile
+import zipfile
 from collections import Counter
 from pathlib import Path
 
@@ -15,6 +19,7 @@ import streamlit as st
 
 from simaudit.aspen import KIND_CHOICES, PROPERTY_METHODS, block_table, load_aspen, parse_inp
 from simaudit.audit import CATEGORIES, audit, category_of
+from simaudit.drcheck_json import load_drcheck_json
 from simaudit.explain import EXPLAIN, GENERAL_REFLECTION
 from simaudit.agent import chat_reply, load_config, run_agent
 from simaudit.parser import Flowsheet, load_dwsim
@@ -59,6 +64,34 @@ def bubble(text: str, sub: str = "", kind: str = "") -> None:
     st.markdown(f'<div class="dc-bubble {kind}">{text}{sub_html}</div>', unsafe_allow_html=True)
 
 
+EXPORTER_DIR = Path(__file__).parent / "exporter"
+CAN_RUN_ASPEN = os.name == "nt" and (EXPORTER_DIR / "drcheck_export.ps1").exists()
+
+
+@st.cache_data(show_spinner=False)
+def exporter_zip() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in sorted(EXPORTER_DIR.glob("*")):
+            if f.is_file():
+                z.write(f, f.name)
+    return buf.getvalue()
+
+
+def convert_with_local_aspen(data: bytes, filename: str) -> bytes:
+    """Only on a Windows computer with Aspen Plus: run the exporter on an uploaded .apw/.bkp file."""
+    with tempfile.TemporaryDirectory() as tmp:
+        sim = Path(tmp) / Path(filename).name
+        sim.write_bytes(data)
+        proc = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                               str(EXPORTER_DIR / "drcheck_export.ps1"), str(sim)],
+                              capture_output=True, text=True, timeout=600)
+        out = sim.with_suffix(".drcheck.json")
+        if not out.exists():
+            raise RuntimeError((proc.stdout + proc.stderr)[-1500:] or "The exporter produced no file.")
+        return out.read_bytes()
+
+
 
 # ---------------------------------------------------------------- loading
 @st.cache_data(show_spinner=False)
@@ -87,8 +120,10 @@ with st.sidebar:
     pm_choice = "Unknown"
     if simulator == "Aspen Plus":
         if source == "Upload":
-            up = st.file_uploader("Stream Summary exported to Excel", type=["xlsx", "xls", "csv"],
-                                  help="Aspen Plus: Results Summary > Streams > select all > Send to Excel.")
+            aspen_types = ["xlsx", "xls", "csv", "json", "apw", "bkp"]
+            up = st.file_uploader("Aspen Plus results", type=aspen_types,
+                                  help="Best: the .drcheck.json file from the Dr. Check exporter (made from your "
+                                       ".apw or .bkp). Also accepted: a Stream Summary exported to Excel.")
             inp = st.file_uploader("Input file (.inp, optional)", type=["inp"],
                                    help="File > Export > Input file. Gives the property method and block types.")
             if up:
@@ -96,15 +131,24 @@ with st.sidebar:
             if inp:
                 inp_text = inp.getvalue().decode("utf-8", errors="replace")
         else:
-            picks = sorted(p.name for p in ASPEN_SAMPLES.glob("*.xlsx"))
+            picks = sorted([p.name for p in ASPEN_SAMPLES.glob("*.xlsx")] + [p.name for p in ASPEN_SAMPLES.glob("*.drcheck.json")])
             pick = st.selectbox("Sample", picks)
             if pick:
                 file_bytes, file_name = (ASPEN_SAMPLES / pick).read_bytes(), pick
-                inp_path = (ASPEN_SAMPLES / pick).with_suffix(".inp")
+                inp_path = ASPEN_SAMPLES / (pick.split(".")[0] + ".inp") if pick.endswith(".xlsx") else Path("-")
                 if inp_path.exists():
                     inp_text = inp_path.read_text()
         detected = parse_inp(inp_text)["property_method"] if inp_text else None
         options = PROPERTY_METHODS if not detected or detected in PROPERTY_METHODS else PROPERTY_METHODS + [detected]
+        with st.expander("Have an .apw or .bkp file?"):
+            st.markdown("Opening an Aspen file needs Aspen Plus, so this happens on **your** computer:\n"
+                        "1. Download the exporter and unzip it.\n"
+                        "2. Drag your `.apw` or `.bkp` onto **Export for Dr. Check.bat**.\n"
+                        "3. Upload the `.drcheck.json` file it creates here.")
+            st.download_button("Download the Dr. Check exporter", exporter_zip(),
+                               file_name="DrCheck_exporter.zip", mime="application/zip")
+            if CAN_RUN_ASPEN:
+                st.caption("Running on Windows: you can also upload the .apw or .bkp directly.")
         pm_choice = st.selectbox("Property method", options,
                                  index=options.index(detected) if detected else 0,
                                  help="Read from the .inp file when given; otherwise choose it here.")
@@ -175,10 +219,28 @@ if not file_bytes:
 
 display_name = Path(file_name).stem
 if simulator == "Aspen Plus":
+    ext = Path(file_name).suffix.lower()
+    export_report = None
     try:
-        fs = load_aspen(file_bytes, file_name, inp_text, pm_choice, name=display_name)
+        if ext in (".apw", ".bkp"):
+            if not CAN_RUN_ASPEN:
+                if mascot("side"):
+                    st.image(mascot("side"), width=100)
+                bubble("I can't open .apw files here",
+                       "Aspen files need Aspen Plus, which isn't on this server. Use the Dr. Check exporter "
+                       "(sidebar: \"Have an .apw or .bkp file?\") and upload the .drcheck.json it makes.", "warn")
+                st.stop()
+            with st.spinner("Opening your file with Aspen Plus on this computer..."):
+                file_bytes = convert_with_local_aspen(file_bytes, file_name)
+            file_name, ext = Path(file_name).stem + ".drcheck.json", ".json"
+        if ext == ".json":
+            fs, export_report = load_drcheck_json(file_bytes, name=display_name.replace(".drcheck", ""))
+            if pm_choice and pm_choice != "Unknown":
+                fs.property_packages = [pm_choice]
+        else:
+            fs = load_aspen(file_bytes, file_name, inp_text, pm_choice, name=display_name)
     except Exception as exc:  # show a readable message instead of a stack trace
-        st.error(f"Could not read this stream summary: {exc}")
+        st.error(f"Could not read this file: {exc}")
         st.stop()
     unknown = any(u.kind == "Unknown" for u in fs.units.values())
     with st.expander("Blocks: check the detected types" + ("  ⚠️ some types unknown" if unknown else ""),
@@ -190,7 +252,25 @@ if simulator == "Aspen Plus":
             disabled=["Block", "Aspen type", "Inlets", "Outlets"],
             column_config={"Type used": st.column_config.SelectboxColumn(options=KIND_CHOICES, required=True)})
     kinds = dict(zip(edited["Block"], edited["Type used"]))
-    fs = load_aspen(file_bytes, file_name, inp_text, pm_choice, block_kinds=kinds, name=display_name)
+    if export_report is None:
+        fs = load_aspen(file_bytes, file_name, inp_text, pm_choice, block_kinds=kinds, name=display_name)
+    else:
+        for u in fs.units.values():
+            if kinds.get(u.tag) and kinds[u.tag] != "Unknown":
+                u.kind = kinds[u.tag]
+        with st.expander("Exporter file: what Dr. Check read (beta)", expanded=bool(
+                export_report["units_problems"] or export_report["unknown_block_types"])):
+            st.write(f"Streams read: **{export_report['streams_read']}**"
+                     + (f" · skipped (heat/work or unsolved): {', '.join(export_report['streams_skipped'])}"
+                        if export_report["streams_skipped"] else ""))
+            if export_report["blocks_without_duty"]:
+                st.write("Blocks with no duty found (energy shown as implied duty): "
+                         + ", ".join(export_report["blocks_without_duty"]))
+            for prob in export_report["units_problems"] + [f"Unknown block type: {b}" for b in export_report["unknown_block_types"]]:
+                st.warning(prob)
+            if export_report.get("status_text"):
+                st.caption(f"Aspen run status: {export_report['status_text']}")
+            st.json(export_report["matched"], expanded=False)
 else:
     fs = load_dwsim_bytes(file_bytes, display_name)
 

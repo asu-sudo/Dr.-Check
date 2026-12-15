@@ -49,10 +49,11 @@ def mass_balance(fs: Flowsheet, warn: float = 1e-3, crit: float = 1e-2) -> list[
         sev = _severity(rel, warn, crit)
         out.append(Finding(
             "mass_balance", sev, u.tag,
-            f"{u.kind}: mass in {m_in*3600:.3f} kg/h, out {m_out*3600:.3f} kg/h, error {rel*100:.4f}%",
+            f"{u.kind}: mass in {m_in*3600:.3f} kg/h, out {m_out*3600:.3f} kg/h, gap {(m_in-m_out)*3600:.1f} kg/h, error {rel*100:.4f}%",
             {"inlets_kg_h": {fs.streams[i].tag: fs.streams[i].mass_flow * 3600 for i in u.inlets},
              "outlets_kg_h": {fs.streams[o].tag: fs.streams[o].mass_flow * 3600 for o in u.outlets},
-             "m_in_kg_h": m_in * 3600, "m_out_kg_h": m_out * 3600, "rel_error": rel},
+             "m_in_kg_h": m_in * 3600, "m_out_kg_h": m_out * 3600,
+             "gap_kg_h": round((m_in - m_out) * 3600, 1), "rel_error": rel},
             "error = |sum(m_in) - sum(m_out)| / sum(m_in); warning >= 0.1%, critical >= 1%",
         ))
     return out
@@ -90,7 +91,7 @@ def component_balance(fs: Flowsheet, warn: float = 1e-3, crit: float = 1e-2) -> 
 ZERO_DUTY = {"Mixer", "Splitter", "Valve"}
 
 
-def _implied_duty_findings(fs: Flowsheet, warn: float, crit: float) -> list[Finding]:
+def _implied_duty_findings(fs: Flowsheet, warn: float, crit: float, only: set | None = None) -> list[Finding]:
     """Energy checks when the export has no duty data (e.g. Aspen Plus stream summary).
 
     - Mixers, splitters and valves exchange no energy: H_in must equal H_out.
@@ -100,6 +101,8 @@ def _implied_duty_findings(fs: Flowsheet, warn: float, crit: float) -> list[Find
     out: list[Finding] = []
     for u in fs.units.values():
         if u.kind in LOGICAL_UNITS or not (u.inlets and u.outlets):
+            continue
+        if only is not None and u.id not in only:
             continue
         h_in = [fs.streams[i].enthalpy_flow for i in u.inlets]
         h_out = [fs.streams[o].enthalpy_flow for o in u.outlets]
@@ -150,12 +153,20 @@ def energy_balance(fs: Flowsheet, warn: float = 0.01, crit: float = 0.05) -> lis
     if not fs.duties_known:
         return _implied_duty_findings(fs, warn, crit)
     out: list[Finding] = []
+    unknown_duty: set = set()
     for u in fs.units.values():
         if u.kind in LOGICAL_UNITS or not (u.inlets and u.outlets):
             continue
-        if u.kind in REACTORS or u.kind == "CapeOpenUO":
+        if not u.duty_known:
+            unknown_duty.add(u.id)
+            continue
+        # DWSIM enthalpies exclude heat of formation, so reactor balances need the heat of reaction.
+        # Aspen Plus enthalpies include it, so reactors with a known duty are checked normally.
+        if (u.kind in REACTORS and fs.simulator == "DWSIM") or u.kind == "CapeOpenUO":
             out.append(Finding("energy_balance", "info", u.tag,
-                               f"{u.kind}: energy balance not checked (needs heat of reaction or internal duties)."))
+                               (f"{u.kind}: energy balance not checked (the condenser and reboiler duties of this "
+                                "CAPE-OPEN block are not in the file)." if u.kind == "CapeOpenUO" else
+                                f"{u.kind}: energy balance not checked (needs the heat of reaction).")))
             continue
         h_in = [fs.streams[i].enthalpy_flow for i in u.inlets]
         h_out = [fs.streams[o].enthalpy_flow for o in u.outlets]
@@ -165,8 +176,13 @@ def energy_balance(fs: Flowsheet, warn: float = 0.01, crit: float = 0.05) -> lis
         q_in = sum(fs.energy_streams[e].duty for e in u.energy_in)
         q_out = sum(fs.energy_streams[e].duty for e in u.energy_out)
         resid = sum(h_in) + q_in - sum(h_out) - q_out
-        # scale: the largest energy term involved, at least 1 kW
-        scale = max([abs(x) for x in h_in + h_out] + [abs(q_in), abs(q_out), 1.0])
+        if q_in or q_out:
+            # a unit with a duty: judge the error against the duty and the enthalpy change, not the
+            # absolute stream enthalpies (with a heat-of-formation basis these can be 100x larger)
+            scale = max(abs(q_in), abs(q_out), abs(sum(h_out) - sum(h_in)), 1.0)
+        else:
+            # no duty (mixer, splitter, adiabatic unit): against the largest stream enthalpy flow
+            scale = max([abs(x) for x in h_in + h_out] + [1.0])
         rel = abs(resid) / scale
         sev = _severity(rel, warn, crit)
         out.append(Finding(
@@ -178,9 +194,11 @@ def energy_balance(fs: Flowsheet, warn: float = 0.01, crit: float = 0.05) -> lis
              "streams_out": [fs.streams[o].tag for o in u.outlets],
              "energy_streams_in": [fs.energy_streams[e].tag for e in u.energy_in],
              "energy_streams_out": [fs.energy_streams[e].tag for e in u.energy_out]},
-            "residual = sum(m*h)_in + Q_in - sum(m*h)_out - Q_out [kW]; "
-            "relative to largest term; warning >= 1%, critical >= 5%",
+            "residual = sum(m*h)_in + Q_in - sum(m*h)_out - Q_out [kW]; relative to the duty or enthalpy "
+            "change (units with a duty) or the largest stream enthalpy (no duty); warning >= 1%, critical >= 5%",
         ))
+    if unknown_duty:
+        out += _implied_duty_findings(fs, warn, crit, only=unknown_duty)
     return out
 
 
@@ -228,10 +246,11 @@ def plant_balance(fs: Flowsheet, warn: float = 1e-3, crit: float = 1e-2) -> list
     rel = abs(m_in - m_out) / max(m_in, 1e-12)
     sev = _severity(rel, warn, crit)
     return [Finding("plant_balance", sev, "PLANT",
-                    f"feeds {m_in*3600:.2f} kg/h, products {m_out*3600:.2f} kg/h, error {rel*100:.3f}%",
+                    f"feeds {m_in*3600:.2f} kg/h, products {m_out*3600:.2f} kg/h, gap {(m_in-m_out)*3600:.1f} kg/h, error {rel*100:.3f}%",
                     {"feeds_kg_h": {s.tag: (s.mass_flow or 0) * 3600 for s in feeds},
                      "products_kg_h": {s.tag: (s.mass_flow or 0) * 3600 for s in prods},
-                     "m_in_kg_h": m_in * 3600, "m_out_kg_h": m_out * 3600, "rel_error": rel},
+                     "m_in_kg_h": m_in * 3600, "m_out_kg_h": m_out * 3600,
+                     "gap_kg_h": round((m_in - m_out) * 3600, 1), "rel_error": rel},
                     "error = |sum(feeds) - sum(products)| / sum(feeds); feeds = streams no unit produces, "
                     "products = streams no unit consumes")]
 

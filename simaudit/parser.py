@@ -57,6 +57,7 @@ class Unit:
     energy_out: list[str] = field(default_factory=list)
     calculated: bool = True
     source_type: str = ""            # block type as named by the simulator, e.g. RADFRAC
+    duty_known: bool = True          # False when this unit's heat/work duty is not in the export
 
 
 @dataclass

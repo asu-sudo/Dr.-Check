@@ -20,6 +20,10 @@ A browser tab opens at http://localhost:8501. Choose the simulator, then "Sample
 Without a key the app still runs all rule-based checks. Each browser session is limited to 10 agent runs.
 Never upload `.streamlit/secrets.toml` anywhere; `.gitignore` already excludes it from Git.
 
+## Aspen Plus .apw / .bkp files (beta)
+
+Opening an Aspen file needs Aspen Plus, so it happens on the student's computer: drag the `.apw` or `.bkp` onto `exporter/Export for Dr. Check.bat` and upload the `.drcheck.json` it creates. The online app offers the exporter as a download. When Dr. Check itself runs on a Windows computer with Aspen Plus (`streamlit run app.py`), `.apw` and `.bkp` files can be uploaded directly.
+
 ## Stress test
 
 `python tests/inject_tests.py` plants marked-up numbers in correct flowsheets and reports how many Dr. Check catches (results in `tests/inject_results.json`).
