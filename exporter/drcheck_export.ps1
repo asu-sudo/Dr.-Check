@@ -8,10 +8,18 @@ $SimFile = (Resolve-Path $SimFile).Path
 $OutFile = [System.IO.Path]::ChangeExtension($SimFile, ".drcheck.json")
 Write-Host "Dr. Check exporter: opening $SimFile with Aspen Plus (this can take a minute)..."
 
+function Clean($v) {
+    # Aspen returns COM variants; keep plain numbers, text and true/false, turn anything else into text.
+    if ($null -eq $v -or $v -is [System.DBNull]) { return $null }
+    if ($v -is [string] -or $v -is [bool] -or $v -is [double] -or $v -is [single] -or $v -is [decimal] -or
+        $v -is [int] -or $v -is [long] -or $v -is [int16] -or $v -is [byte]) { return $v }
+    return [string]$v
+}
+
 function Get-Leaf($node) {
     $v = $null; $u = $null
-    try { $v = $node.Value } catch {}
-    try { $u = $node.UnitString } catch {}
+    try { $v = Clean $node.Value } catch {}
+    try { $u = Clean $node.UnitString } catch {}
     if ($null -eq $v) { return $null }
     return [ordered]@{ v = $v; u = $u }
 }
@@ -25,12 +33,12 @@ function Walk($node, [string]$prefix, [int]$depth, $out) {
     try { $count = $children.Count } catch {}
     if ($count -gt 0) {
         foreach ($c in $children) {
-            $name = $c.Name
+            $name = [string]$c.Name
             Walk $c ($(if ($prefix) { "$prefix\$name" } else { $name })) ($depth + 1) $out
         }
     } else {
         $leaf = Get-Leaf $node
-        if ($null -ne $leaf -and $prefix) { $out[$prefix] = $leaf }
+        if ($null -ne $leaf -and $prefix) { $out[[string]$prefix] = $leaf }
     }
 }
 
@@ -51,27 +59,29 @@ try {
     }
 
     foreach ($s in $tree.FindNode("\Data\Streams").Elements) {
+        $sname = [string]$s.Name
         $o = [ordered]@{}
-        $outNode = $tree.FindNode("\Data\Streams\$($s.Name)\Output")
+        $outNode = $tree.FindNode("\Data\Streams\$sname\Output")
         if ($outNode) { Walk $outNode "" 0 $o }
-        $result.streams[$s.Name] = [ordered]@{ output = $o }
+        $result.streams[$sname] = [ordered]@{ output = $o }
     }
 
     foreach ($b in $tree.FindNode("\Data\Blocks").Elements) {
+        $bname = [string]$b.Name
         $type = $null
-        try { $type = $b.AttributeValue(6) } catch {}
+        try { $type = Clean $b.AttributeValue(6) } catch {}
         $ports = [ordered]@{}
-        $portsNode = $tree.FindNode("\Data\Blocks\$($b.Name)\Ports")
+        $portsNode = $tree.FindNode("\Data\Blocks\$bname\Ports")
         if ($portsNode) {
             foreach ($p in $portsNode.Elements) {
-                $names = @(); foreach ($st in $p.Elements) { $names += $st.Name }
-                $ports[$p.Name] = $names
+                $names = @(); foreach ($st in $p.Elements) { $names += [string]$st.Name }
+                $ports[[string]$p.Name] = $names
             }
         }
         $o = [ordered]@{}
-        $outNode = $tree.FindNode("\Data\Blocks\$($b.Name)\Output")
+        $outNode = $tree.FindNode("\Data\Blocks\$bname\Output")
         if ($outNode) { Walk $outNode "" 0 $o }
-        $result.blocks[$b.Name] = [ordered]@{ type = $type; ports = $ports; output = $o }
+        $result.blocks[$bname] = [ordered]@{ type = $type; ports = $ports; output = $o }
     }
 
     foreach ($path in @("\Data\Properties\Specifications\Input", "\Data\Components\Specifications\Input")) {
