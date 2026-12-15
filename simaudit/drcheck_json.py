@@ -188,13 +188,16 @@ def load_drcheck_json(data: bytes, name: str | None = None) -> tuple[Flowsheet, 
         # duties and work: sum every recognised duty variable (each counted once)
         out = bd.get("output", {}) or {}
         found = False
-        for key, sign in DUTY_KEYS:
+        for key, sign in ([] if kind in ("Mixer", "Splitter", "Valve") else DUTY_KEYS):   # adiabatic by design
             hit = _find_scalar(out, [key])
             if not hit:
                 continue
-            try:
+            if not (hit[1] or "").strip() and abs(hit[0]) < 1e-12:
+                q = 0.0                       # a zero duty needs no unit
+            else:
+              try:
                 q = sign * _conv(hit[0], hit[1], HFLOW_TO_KW, f"{bname} {key}")
-            except ValueError as exc:
+              except ValueError as exc:
                 report["units_problems"].append(str(exc))
                 continue
             eid = f"{bname}:{key}"
@@ -215,9 +218,8 @@ def load_drcheck_json(data: bytes, name: str | None = None) -> tuple[Flowsheet, 
             pm = _find_text(d or {}, ["GBASEOPSET", "OPSETNAME", "BASE_METHOD", "OPSET"])
             if pm:
                 break
-    status_text = " ".join(str(l.get("v")) for d in raw.get("status", {}).values()
-                           for l in (d or {}).values() if isinstance(l, dict))
-    report["status_text"] = status_text[:500]
+    # Aspen's run-status node also holds the user name and computer name, so it is not shown.
+    report["status_text"] = ""
     compounds = sorted({c for s in streams.values() for c in s.mole_fractions} |
                        {c for s in streams.values() for c in s.comp_molar_flows})
     fs = Flowsheet(name=name or raw.get("file", "Aspen Plus file").rsplit(".", 1)[0],

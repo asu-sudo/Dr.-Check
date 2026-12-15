@@ -85,6 +85,12 @@ def thermo_suitability(fs: Flowsheet) -> list[Finding]:
             add("R2-ideal-polar", "critical",
                 f"{pp} assumes ideal liquid behaviour, but polar components are present ({', '.join(polar)}).",
                 "Rule R2: polar/associating liquids -> activity model (NRTL, UNIQUAC, Wilson) required")
+        elif fam == "cubic" and len(polar) >= 2 and has_liquid_sep and len(gases) >= 2 and p_max_bar > 30:
+            add("R3b-cubic-gas-loop", "info",
+                f"{pp} with light gases ({', '.join(gases)}) at up to {p_max_bar:.0f} bar is the usual choice "
+                f"for high-pressure gas loops such as ammonia synthesis. Polar liquids ({', '.join(polar)}) also "
+                "condense, so check any water-rich liquid section (washing, absorption) with an activity model.",
+                "Rule R3b: cubic EOS accepted for light-gas loops above 30 bar; polar liquid sections need a check")
         elif fam == "cubic" and len(polar) >= 2 and has_liquid_sep:
             add("R3-cubic-polar-liquids", "warning",
                 f"{pp} (cubic equation of state) with several polar liquids ({', '.join(polar)}) and a liquid "

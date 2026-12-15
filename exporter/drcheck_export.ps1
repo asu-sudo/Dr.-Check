@@ -112,7 +112,7 @@ try {
         $n = $tree.FindNode($path); $o = [ordered]@{}
         if ($n) { Walk $n "" 0 $o }; $result.properties[$path] = $o
     }
-    foreach ($path in @("\Data\Results Summary\Run-Status", "\Data\Results Summary\Convergence")) {
+    foreach ($path in @("\Data\Results Summary\Convergence"))   # Run-Status holds user and computer names {
         $n = $tree.FindNode($path); $o = [ordered]@{}
         if ($n) { Walk $n "" 0 $o }; $result.status[$path] = $o
     }

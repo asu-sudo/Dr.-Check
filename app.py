@@ -40,16 +40,24 @@ st.set_page_config(page_title="Dr. Check: simulation audit", page_icon=str(ICON)
 
 st.markdown("""
 <style>
-.dc-bubble { background:#D9EAF5; border-radius:40px; padding:22px 34px; display:inline-block; position:relative;
-  font-weight:800; font-size:1.55rem; letter-spacing:0.02em; color:#14202B; text-transform:uppercase; }
+/* Brand styling from the Dr. Check design file: heavy geometric caps, light-blue speech bubbles,
+   letter-spaced grey captions, eye-blue accents. Montserrat is the closest free web font. */
+@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@600;800;900&display=swap');
+h1, h2, h3, .dc-bubble, .dc-step, .dc-brand { font-family:'Montserrat', 'Arial Black', sans-serif !important; }
+h1, h2 { font-weight:900 !important; letter-spacing:0.01em; }
+h3 { font-weight:800 !important; }
+.dc-brand { font-weight:600; font-size:0.8rem; letter-spacing:0.16em; text-transform:uppercase; color:#B6B6B6; }
+.dc-bubble { background:#D8EAF6; border-radius:40px; padding:22px 34px; display:inline-block; position:relative;
+  font-weight:900; font-size:1.55rem; letter-spacing:0.03em; color:#000000; text-transform:uppercase; }
 .dc-bubble:before { content:""; position:absolute; left:-18px; bottom:18px; border-width:12px 22px 12px 0;
-  border-style:solid; border-color:transparent #D9EAF5 transparent transparent; }
-.dc-bubble small { display:block; text-transform:none; font-weight:500; font-size:1.0rem; letter-spacing:0;
-  color:#33465A; margin-top:6px; }
+  border-style:solid; border-color:transparent #D8EAF6 transparent transparent; }
+.dc-bubble small { display:block; text-transform:none; font-family:'Source Sans Pro', sans-serif; font-weight:500;
+  font-size:1.0rem; letter-spacing:0; color:#33465A; margin-top:6px; }
 .dc-bubble.crit { background:#FBE3E1; } .dc-bubble.crit:before { border-right-color:#FBE3E1; }
 .dc-bubble.warn { background:#FFF0D6; } .dc-bubble.warn:before { border-right-color:#FFF0D6; }
-.dc-bubble.ok { background:#DFF3E6; } .dc-bubble.ok:before { border-right-color:#DFF3E6; }
-.dc-step { font-size:2rem; font-weight:800; color:#1C7FA0; line-height:1; }
+.dc-bubble.ok { background:#E3F7FA; } .dc-bubble.ok:before { border-right-color:#E3F7FA; }
+.dc-step { font-size:2rem; font-weight:900; color:#1C7FA0; line-height:1; }
+div[data-testid="stImage"] img { background:transparent; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -195,7 +203,7 @@ if not file_bytes:
     st.write("")
     c1, c2, c3 = st.columns(3)
     for col, (n, title, text) in zip((c1, c2, c3), [
-        ("1", "Upload", "An Aspen Plus Stream Summary (Excel) with its .inp file, or a DWSIM .dwxmz file."),
+        ("1", "Upload", "An Aspen Plus file through the Dr. Check exporter, an Aspen Stream Summary (Excel), or a DWSIM .dwxmz file."),
         ("2", "Dr. Check checks", "Mass, component and energy balances, physical bounds, property method and "
                                   "operating conditions, in the four steps lecturers use."),
         ("3", "Traceable report", "Every finding shows its formula and numbers. The AI agent explains them for "
