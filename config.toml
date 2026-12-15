@@ -1,0 +1,7 @@
+# Dr. Check theme (safe to upload: contains no secrets)
+[theme]
+base = "light"
+primaryColor = "#1C7FA0"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#EEF6F9"
+textColor = "#14202B"

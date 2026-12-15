@@ -283,8 +283,10 @@ def verify_numbers(review: str, steps: list[AgentStep], extra_text: str = "") ->
     _numbers_in(extra_text, known)
     # allow the same value expressed as a fraction <-> percentage
     known += [k * 100 for k in known] + [k / 100 for k in known]
-    text = re.sub(r"\bF\d+\b", " ", review)          # finding ids
-    text = re.sub(r"[A-Za-z]+-?\d+[A-Za-z0-9-]*", " ", text)  # names like MIX-2, S-08, B3
+    known = [abs(k) for k in known]   # a sign written in words ("loses 708 kW") is still the tool's number
+    text = review.replace("\u2212", "-").replace("\u2013", "-")   # unicode minus / en dash
+    text = re.sub(r"\bF\d+\b", " ", text)            # finding ids
+    text = re.sub(r"(?<![\d.])\b[A-Za-z]+-?\d+[A-Za-z0-9-]*", " ", text)  # names like MIX-2, S-08, B3 (not 1e-05)
     checked, bad = 0, []
     for m in _NUM.findall(text):
         raw = m.replace(",", "")
@@ -302,7 +304,11 @@ def verify_numbers(review: str, steps: list[AgentStep], extra_text: str = "") ->
             digits = raw.lstrip("+-")
             zeros = len(digits) - len(digits.rstrip("0")) if digits.strip("0") else 0
             tol = 0.5 * 10 ** zeros
-        ok = any(abs(x - y) <= tol + 1e-9 for y in known)
+        if "e" in raw.lower():   # scientific notation: compare to the significant figures written
+            mant = raw.lower().split("e")[0]
+            dec = len(mant.split(".")[1]) if "." in mant else 0
+            tol = 0.5 * 10 ** -dec * 10 ** int(raw.lower().split("e")[1])
+        ok = any(abs(abs(x) - y) <= tol + 1e-12 for y in known)
         if not ok:
             bad.append(m)
     return checked, bad
