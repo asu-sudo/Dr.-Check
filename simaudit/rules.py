@@ -57,7 +57,7 @@ def thermo_suitability(fs: Flowsheet) -> list[Finding]:
     polar = [c for c, n in zip(fs.compounds, names) if any(k in n for k in POLAR_KEYWORDS)]
     amines = [c for c, n in zip(fs.compounds, names) if any(k in n for k in AMINE_KEYWORDS)]
     gases = [c for c, n in zip(fs.compounds, names) if n in LIGHT_GASES]
-    p_max_bar = max((s.P or 0) for s in fs.streams.values()) / 1e5
+    p_max_bar = max(((s.P or 0) for s in fs.streams.values()), default=0) / 1e5
     has_column = any(u.kind in ("CapeOpenUO", "DistillationColumn", "AbsorptionColumn", "Column") for u in fs.units.values())
     has_liquid_sep = has_column or any(u.kind == "Vessel" for u in fs.units.values())
 

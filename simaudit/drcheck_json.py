@@ -107,7 +107,13 @@ def load_drcheck_json(data: bytes, name: str | None = None) -> tuple[Flowsheet, 
     report = {"streams_read": 0, "streams_skipped": [], "units_problems": [], "matched": {},
               "blocks_without_duty": [], "unknown_block_types": []}
     streams: dict[str, Stream] = {}
-    for sname, sd in raw.get("streams", {}).items():
+    raw_streams = raw.get("streams", {}) or {}
+    report["streams_in_file"] = len(raw_streams)
+    report["streams_with_values"] = sum(1 for sd in raw_streams.values() if (sd or {}).get("output"))
+    sample = next(((n, sd["output"]) for n, sd in raw_streams.items() if (sd or {}).get("output")), None)
+    report["sample_stream"] = sample[0] if sample else None
+    report["sample_paths"] = ({k: v for k, v in list(sample[1].items())[:25]} if sample else {})
+    for sname, sd in raw_streams.items():
         out = sd.get("output", {}) or {}
         s = Stream(id=sname, tag=sname, calculated=bool(out))
         try:

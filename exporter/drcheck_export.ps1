@@ -16,10 +16,20 @@ function Clean($v) {
     return [string]$v
 }
 
+function Get-Prop($obj, [string]$prop) {
+    # Aspen's Name and Value are COM properties with an optional argument, so in PowerShell they
+    # must be called like functions: $node.Value() not $node.Value. Plain properties are read normally.
+    $r = $null
+    try { $r = $obj.$prop(); return $r } catch {}
+    try { $r = $obj.$prop([Type]::Missing); return $r } catch {}
+    try { $r = $obj.$prop } catch { return $null }
+    if ($r -is [System.Management.Automation.PSMemberInfo]) { return $null }   # a description, not a value
+    return $r
+}
+
 function Get-Leaf($node) {
-    $v = $null; $u = $null
-    try { $v = Clean $node.Value } catch {}
-    try { $u = Clean $node.UnitString } catch {}
+    $v = Clean (Get-Prop $node "Value")
+    $u = Clean (Get-Prop $node "UnitString")
     if ($null -eq $v) { return $null }
     return [ordered]@{ v = $v; u = $u }
 }
@@ -33,7 +43,7 @@ function Walk($node, [string]$prefix, [int]$depth, $out) {
     try { $count = $children.Count } catch {}
     if ($count -gt 0) {
         foreach ($c in $children) {
-            $name = [string]$c.Name
+            $name = [string](Get-Prop $c "Name")
             Walk $c ($(if ($prefix) { "$prefix\$name" } else { $name })) ($depth + 1) $out
         }
     } else {
@@ -46,8 +56,22 @@ $aspen = $null
 try {
     $aspen = New-Object -ComObject Apwn.Document
     try { $aspen.SuppressDialogs = 1 } catch {}
-    $aspen.InitFromArchive2($SimFile)
-    $aspen.Visible = 0
+    # .bkp files open with InitFromArchive2; .apw files with InitFromFile2. Try the matching one first.
+    $ext = [System.IO.Path]::GetExtension($SimFile).ToLower()
+    $openers = if ($ext -eq ".apw") { @("InitFromFile2", "InitFromArchive2") } else { @("InitFromArchive2", "InitFromFile2") }
+    $opened = $false; $lastError = $null
+    foreach ($m in $openers) {
+        for ($try = 1; $try -le 2 -and -not $opened; $try++) {
+            try { $aspen.$m($SimFile) | Out-Null; $opened = $true }
+            catch { $lastError = $_.Exception.Message; Start-Sleep -Seconds 5 }
+        }
+        if ($opened) { break }
+    }
+    if (-not $opened) {
+        throw "Aspen Plus could not open the file ($lastError). Close every Aspen Plus window, end any " +
+              "'AspenPlus' or 'apmain' task in Task Manager, then try again."
+    }
+    try { $aspen.Visible = 0 } catch {}
     $tree = $aspen.Tree
 
     $result = [ordered]@{
@@ -59,7 +83,7 @@ try {
     }
 
     foreach ($s in $tree.FindNode("\Data\Streams").Elements) {
-        $sname = [string]$s.Name
+        $sname = [string](Get-Prop $s "Name")
         $o = [ordered]@{}
         $outNode = $tree.FindNode("\Data\Streams\$sname\Output")
         if ($outNode) { Walk $outNode "" 0 $o }
@@ -67,15 +91,15 @@ try {
     }
 
     foreach ($b in $tree.FindNode("\Data\Blocks").Elements) {
-        $bname = [string]$b.Name
+        $bname = [string](Get-Prop $b "Name")
         $type = $null
         try { $type = Clean $b.AttributeValue(6) } catch {}
         $ports = [ordered]@{}
         $portsNode = $tree.FindNode("\Data\Blocks\$bname\Ports")
         if ($portsNode) {
             foreach ($p in $portsNode.Elements) {
-                $names = @(); foreach ($st in $p.Elements) { $names += [string]$st.Name }
-                $ports[[string]$p.Name] = $names
+                $names = @(); foreach ($st in $p.Elements) { $names += [string](Get-Prop $st "Name") }
+                $ports[[string](Get-Prop $p "Name")] = $names
             }
         }
         $o = [ordered]@{}

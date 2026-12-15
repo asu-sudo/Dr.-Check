@@ -235,6 +235,22 @@ if simulator == "Aspen Plus":
             file_name, ext = Path(file_name).stem + ".drcheck.json", ".json"
         if ext == ".json":
             fs, export_report = load_drcheck_json(file_bytes, name=display_name.replace(".drcheck", ""))
+            if not fs.streams:
+                c1, c2 = st.columns([1, 5])
+                with c1:
+                    st.image(mascot("crying"), width=100)
+                with c2:
+                    bubble("I couldn't find any stream results in this file",
+                           f"The exporter saved {export_report.get('streams_in_file', 0)} streams, "
+                           f"{export_report.get('streams_with_values', 0)} of them with values, but none "
+                           "matched the names Dr. Check looks for. Please send a screenshot of the box below "
+                           "to the Dr. Check team.", "warn")
+                with st.expander("What the exporter file contains", expanded=True):
+                    for prob in export_report["units_problems"]:
+                        st.warning(prob)
+                    st.write(f"Example stream: **{export_report.get('sample_stream')}**")
+                    st.json(export_report.get("sample_paths", {}), expanded=True)
+                st.stop()
             if pm_choice and pm_choice != "Unknown":
                 fs.property_packages = [pm_choice]
         else:
